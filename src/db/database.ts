@@ -14,6 +14,30 @@ export function getDb(): Database.Database {
   return db;
 }
 
+export function beginTransaction(): void {
+  getDb().exec('BEGIN IMMEDIATE');
+}
+
+export function commitTransaction(): void {
+  getDb().exec('COMMIT');
+}
+
+export function rollbackTransaction(): void {
+  getDb().exec('ROLLBACK');
+}
+
+export function withTransaction<T>(fn: () => T): T {
+  beginTransaction();
+  try {
+    const result = fn();
+    commitTransaction();
+    return result;
+  } catch (e) {
+    rollbackTransaction();
+    throw e;
+  }
+}
+
 export function initDatabase(): void {
   const database = getDb();
 
