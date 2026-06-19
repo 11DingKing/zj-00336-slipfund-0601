@@ -1,5 +1,7 @@
 import * as appDao from '../dao/fundApplication.dao';
 import * as unitDao from '../dao/maintenanceUnit.dao';
+import * as planDao from '../dao/disbursementPlan.dao';
+import * as recoveryDao from '../dao/surplusRecovery.dao';
 import { BatchStats, UnitStats } from '../types';
 
 export function getStatsByUnit(): UnitStats[] {
@@ -14,6 +16,12 @@ export function getStatsByUnit(): UnitStats[] {
     const approval_rate = total_applied > 0 ? Math.round((total_approved / total_applied) * 10000) / 100 : 0;
     const disbursement_rate = total_approved > 0 ? Math.round((total_disbursed / total_approved) * 10000) / 100 : 0;
     const remaining_balance = total_approved - total_disbursed;
+
+    const total_planned = approvedApps.reduce((s, a) => s + planDao.getTotalPlannedByApplication(a.id), 0);
+    const plan_execution_rate = total_planned > 0 ? Math.round((total_disbursed / total_planned) * 10000) / 100 : 0;
+
+    const total_recovered = apps.reduce((s, a) => s + recoveryDao.getTotalRecoveredByApplication(a.id), 0);
+
     return {
       unit_id: unit.id,
       unit_name: unit.name,
@@ -23,7 +31,10 @@ export function getStatsByUnit(): UnitStats[] {
       approval_rate,
       total_disbursed,
       disbursement_rate,
-      remaining_balance
+      remaining_balance,
+      total_planned,
+      plan_execution_rate,
+      total_recovered,
     };
   });
 }
@@ -40,6 +51,12 @@ export function getStatsByBatch(): BatchStats[] {
     const approval_rate = total_applied > 0 ? Math.round((total_approved / total_applied) * 10000) / 100 : 0;
     const disbursement_rate = total_approved > 0 ? Math.round((total_disbursed / total_approved) * 10000) / 100 : 0;
     const remaining_balance = total_approved - total_disbursed;
+
+    const total_planned = approvedApps.reduce((s, a) => s + planDao.getTotalPlannedByApplication(a.id), 0);
+    const plan_execution_rate = total_planned > 0 ? Math.round((total_disbursed / total_planned) * 10000) / 100 : 0;
+
+    const total_recovered = apps.reduce((s, a) => s + recoveryDao.getTotalRecoveredByApplication(a.id), 0);
+
     return {
       batch_no: batch,
       application_count: apps.length,
@@ -48,7 +65,10 @@ export function getStatsByBatch(): BatchStats[] {
       approval_rate,
       total_disbursed,
       disbursement_rate,
-      remaining_balance
+      remaining_balance,
+      total_planned,
+      plan_execution_rate,
+      total_recovered,
     };
   });
 }
@@ -65,6 +85,13 @@ export function getDashboardSummary() {
   const total_approved = approvedApps.reduce((s, a) => s + (a.approved_amount || 0), 0);
   const total_disbursed = approvedApps.reduce((s, a) => s + a.disbursed_amount, 0);
   const total_settled = allApps.filter(a => a.status === '已结清').reduce((s, a) => s + (a.approved_amount || 0), 0);
+  const total_terminated = allApps.filter(a => a.status === '已终止').length;
+
+  const total_planned = approvedApps.reduce((s, a) => s + planDao.getTotalPlannedByApplication(a.id), 0);
+  const plan_execution_rate = total_planned > 0 ? Math.round((total_disbursed / total_planned) * 10000) / 100 : 0;
+
+  const total_recovered = recoveryDao.getTotalRecovered();
+
   return {
     total_applications,
     status_distribution: byStatus,
@@ -72,6 +99,10 @@ export function getDashboardSummary() {
     total_approved,
     total_disbursed,
     total_settled,
-    remaining_balance: total_approved - total_disbursed
+    total_terminated,
+    remaining_balance: total_approved - total_disbursed,
+    total_planned,
+    plan_execution_rate,
+    total_recovered,
   };
 }

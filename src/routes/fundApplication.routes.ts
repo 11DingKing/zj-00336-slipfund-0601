@@ -79,6 +79,60 @@ router.post('/:id/disburse', (req: Request, res: Response) => {
   }
 });
 
+router.put('/:id/plans', (req: Request, res: Response) => {
+  try {
+    const app = appService.setDisbursementPlans(Number(req.params.id), req.body.plans);
+    res.json({ code: 0, data: app });
+  } catch (e: any) {
+    res.status(400).json({ code: 1, message: e.message });
+  }
+});
+
+router.post('/:id/plans', (req: Request, res: Response) => {
+  try {
+    const plan = appService.addDisbursementPlan(Number(req.params.id), req.body);
+    res.json({ code: 0, data: plan });
+  } catch (e: any) {
+    res.status(400).json({ code: 1, message: e.message });
+  }
+});
+
+router.put('/plans/:planId', (req: Request, res: Response) => {
+  try {
+    const plan = appService.updateDisbursementPlan(Number(req.params.planId), req.body);
+    res.json({ code: 0, data: plan });
+  } catch (e: any) {
+    res.status(400).json({ code: 1, message: e.message });
+  }
+});
+
+router.delete('/plans/:planId', (req: Request, res: Response) => {
+  try {
+    appService.deleteDisbursementPlan(Number(req.params.planId));
+    res.json({ code: 0, message: '删除成功' });
+  } catch (e: any) {
+    res.status(400).json({ code: 1, message: e.message });
+  }
+});
+
+router.post('/:id/terminate', (req: Request, res: Response) => {
+  try {
+    const app = appService.terminateApplication(Number(req.params.id), req.body);
+    res.json({ code: 0, data: app });
+  } catch (e: any) {
+    res.status(400).json({ code: 1, message: e.message });
+  }
+});
+
+router.post('/:id/settle', (req: Request, res: Response) => {
+  try {
+    const app = appService.settleApplication(Number(req.params.id), req.body);
+    res.json({ code: 0, data: app });
+  } catch (e: any) {
+    res.status(400).json({ code: 1, message: e.message });
+  }
+});
+
 router.delete('/:id', (req: Request, res: Response) => {
   try {
     appService.removeApplication(Number(req.params.id));

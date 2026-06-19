@@ -1,16 +1,44 @@
 export enum ApplicationStatus {
-  DRAFT = '草拟',
-  SUBMITTED = '已提交',
-  UNDER_REVIEW = '审核中',
-  APPROVED = '已批复',
-  DISBURSING = '拨付中',
-  SETTLED = '已结清'
+  DRAFT = "草拟",
+  SUBMITTED = "已提交",
+  UNDER_REVIEW = "审核中",
+  APPROVED = "已批复",
+  DISBURSING = "拨付中",
+  SETTLED = "已结清",
+  TERMINATED = "已终止",
+}
+
+export enum PlanNodeStatus {
+  PENDING = "待拨付",
+  IN_PROGRESS = "拨付中",
+  COMPLETED = "已完成",
+}
+
+export interface DisbursementPlan {
+  id: number;
+  application_id: number;
+  node_name: string;
+  planned_amount: number;
+  planned_date: string;
+  actual_amount: number;
+  status: PlanNodeStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SurplusRecoveryRecord {
+  id: number;
+  application_id: number;
+  recovered_amount: number;
+  reason: string;
+  operator: string;
+  created_at: string;
 }
 
 export enum ReviewLevel {
   PRIMARY = 1,
   SECONDARY = 2,
-  FINAL = 3
+  FINAL = 3,
 }
 
 export interface MaintenanceUnit {
@@ -53,7 +81,7 @@ export interface AuditRecord {
   application_id: number;
   review_level: ReviewLevel;
   reviewer: string;
-  action: 'PASS' | 'REDUCE' | 'REJECT';
+  action: "PASS" | "REDUCE" | "REJECT";
   original_amount: number;
   reviewed_amount: number | null;
   reduced_amount: number | null;
@@ -91,6 +119,9 @@ export interface UnitStats {
   total_disbursed: number;
   disbursement_rate: number;
   remaining_balance: number;
+  total_planned: number;
+  plan_execution_rate: number;
+  total_recovered: number;
 }
 
 export interface BatchStats {
@@ -102,4 +133,7 @@ export interface BatchStats {
   total_disbursed: number;
   disbursement_rate: number;
   remaining_balance: number;
+  total_planned: number;
+  plan_execution_rate: number;
+  total_recovered: number;
 }

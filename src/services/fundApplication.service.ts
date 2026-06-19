@@ -3,8 +3,10 @@ import * as unitDao from "../dao/maintenanceUnit.dao";
 import * as poolDao from "../dao/fundPool.dao";
 import * as auditDao from "../dao/auditRecord.dao";
 import * as disburseDao from "../dao/disbursementRecord.dao";
+import * as planDao from "../dao/disbursementPlan.dao";
+import * as recoveryDao from "../dao/surplusRecovery.dao";
 import { withTransaction } from "../db/database";
-import { FundApplication, ApplicationStatus, ReviewLevel } from "../types";
+import { FundApplication, ApplicationStatus, ReviewLevel, PlanNodeStatus } from "../types";
 
 const SETTLE_PRECISION = 0.0001;
 
@@ -31,15 +33,23 @@ function enrichApplication(app: FundApplication) {
   const unit = unitDao.findUnitById(app.unit_id);
   const audits = auditDao.findAuditsByApplication(app.id);
   const disbursements = disburseDao.findDisbursementsByApplication(app.id);
+  const plans = planDao.findPlansByApplication(app.id);
+  const recoveries = recoveryDao.findRecoveriesByApplication(app.id);
   const remaining = app.approved_amount
     ? app.approved_amount - app.disbursed_amount
     : 0;
+  const totalPlanned = planDao.getTotalPlannedByApplication(app.id);
+  const totalRecovered = recoveryDao.getTotalRecoveredByApplication(app.id);
   return {
     ...app,
     unit_name: unit?.name,
     audits,
     disbursements,
+    plans,
+    recoveries,
     remaining_balance: remaining,
+    total_planned: totalPlanned,
+    total_recovered: totalRecovered,
   };
 }
 
@@ -224,11 +234,154 @@ export function reviewApplication(id: number, dto: ReviewDTO): FundApplication {
   });
 }
 
+export interface PlanItemDTO {
+  node_name: string;
+  planned_amount: number;
+  planned_date: string;
+}
+
+export function setDisbursementPlans(applicationId: number, plans: PlanItemDTO[]) {
+  return withTransaction(() => {
+    const existing = appDao.findApplicationById(applicationId);
+    if (!existing) throw new Error("申报不存在");
+    if (
+      existing.status !== ApplicationStatus.APPROVED &&
+      existing.status !== ApplicationStatus.DISBURSING
+    ) {
+      throw new Error("仅已批复或拨付中状态可编辑拨付计划");
+    }
+    if (!existing.approved_amount) throw new Error("尚未批复");
+    if (!plans || plans.length === 0) {
+      throw new Error("请至少设置一个拨付节点");
+    }
+    const totalPlanned = plans.reduce((s, p) => s + (p.planned_amount || 0), 0);
+    if (Math.abs(totalPlanned - existing.approved_amount) > SETTLE_PRECISION) {
+      throw new Error(
+        `拨付计划总额（${totalPlanned.toFixed(4)} 万元）必须等于批复金额（${existing.approved_amount.toFixed(4)} 万元）`,
+      );
+    }
+    for (const p of plans) {
+      if (!p.node_name || !p.node_name.trim()) {
+        throw new Error("节点名称不能为空");
+      }
+      if (!p.planned_amount || p.planned_amount <= 0) {
+        throw new Error(`节点 ${p.node_name} 的计划金额必须大于0`);
+      }
+      if (!p.planned_date) {
+        throw new Error(`节点 ${p.node_name} 的计划时间不能为空`);
+      }
+    }
+    planDao.deletePlansByApplication(applicationId);
+    for (const p of plans) {
+      planDao.createPlan({
+        application_id: applicationId,
+        node_name: p.node_name.trim(),
+        planned_amount: p.planned_amount,
+        planned_date: p.planned_date,
+      });
+    }
+    const updated = appDao.findApplicationById(applicationId);
+    if (!updated) throw new Error("设置失败");
+    return enrichApplication(updated);
+  });
+}
+
+export function addDisbursementPlan(applicationId: number, plan: PlanItemDTO) {
+  return withTransaction(() => {
+    const existing = appDao.findApplicationById(applicationId);
+    if (!existing) throw new Error("申报不存在");
+    if (
+      existing.status !== ApplicationStatus.APPROVED &&
+      existing.status !== ApplicationStatus.DISBURSING
+    ) {
+      throw new Error("仅已批复或拨付中状态可添加拨付计划");
+    }
+    if (!existing.approved_amount) throw new Error("尚未批复");
+    if (!plan.node_name || !plan.node_name.trim()) {
+      throw new Error("节点名称不能为空");
+    }
+    if (!plan.planned_amount || plan.planned_amount <= 0) {
+      throw new Error("计划金额必须大于0");
+    }
+    if (!plan.planned_date) {
+      throw new Error("计划时间不能为空");
+    }
+    const currentTotal = planDao.getTotalPlannedByApplication(applicationId);
+    if (currentTotal + plan.planned_amount > existing.approved_amount + SETTLE_PRECISION) {
+      const remaining = existing.approved_amount - currentTotal;
+      throw new Error(
+        `超出批复金额，剩余可计划额度：${remaining.toFixed(4)} 万元`,
+      );
+    }
+    const id = planDao.createPlan({
+      application_id: applicationId,
+      node_name: plan.node_name.trim(),
+      planned_amount: plan.planned_amount,
+      planned_date: plan.planned_date,
+    });
+    return planDao.findPlanById(id);
+  });
+}
+
+export function updateDisbursementPlan(planId: number, plan: Partial<PlanItemDTO>) {
+  return withTransaction(() => {
+    const existing = planDao.findPlanById(planId);
+    if (!existing) throw new Error("拨付计划不存在");
+    const app = appDao.findApplicationById(existing.application_id);
+    if (!app) throw new Error("申报不存在");
+    if (
+      app.status !== ApplicationStatus.APPROVED &&
+      app.status !== ApplicationStatus.DISBURSING
+    ) {
+      throw new Error("仅已批复或拨付中状态可编辑拨付计划");
+    }
+    if (existing.status === PlanNodeStatus.COMPLETED) {
+      throw new Error("已完成的节点不可修改");
+    }
+    if (existing.actual_amount > 0 && plan.planned_amount != null) {
+      if (plan.planned_amount < existing.actual_amount - SETTLE_PRECISION) {
+        throw new Error(
+          `计划金额不能低于已拨付金额（${existing.actual_amount.toFixed(4)} 万元）`,
+        );
+      }
+    }
+    const otherPlans = planDao
+      .findPlansByApplication(existing.application_id)
+      .filter((p) => p.id !== planId);
+    const otherTotal = otherPlans.reduce((s, p) => s + p.planned_amount, 0);
+    const newPlannedAmount = plan.planned_amount ?? existing.planned_amount;
+    if (app.approved_amount && otherTotal + newPlannedAmount > app.approved_amount + SETTLE_PRECISION) {
+      const remaining = app.approved_amount - otherTotal;
+      throw new Error(
+        `超出批复金额，剩余可计划额度：${remaining.toFixed(4)} 万元`,
+      );
+    }
+    planDao.updatePlan(planId, {
+      node_name: plan.node_name?.trim() ?? existing.node_name,
+      planned_amount: newPlannedAmount,
+      planned_date: plan.planned_date ?? existing.planned_date,
+    });
+    return planDao.findPlanById(planId);
+  });
+}
+
+export function deleteDisbursementPlan(planId: number): void {
+  return withTransaction(() => {
+    const existing = planDao.findPlanById(planId);
+    if (!existing) throw new Error("拨付计划不存在");
+    if (existing.actual_amount > 0) {
+      throw new Error("已有拨付记录的节点不可删除");
+    }
+    planDao.deletePlan(planId);
+  });
+}
+
 export interface DisburseDTO {
   node_name: string;
   amount: number;
   voucher_no: string;
   operator: string;
+  plan_id?: number;
 }
 
 export function disburse(id: number, dto: DisburseDTO) {
@@ -249,6 +402,46 @@ export function disburse(id: number, dto: DisburseDTO) {
       );
     }
     if (dto.amount <= 0) throw new Error("拨付金额必须大于0");
+
+    const plans = planDao.findPlansByApplication(id);
+    let warnings: string[] = [];
+
+    if (plans.length > 0) {
+      if (dto.plan_id) {
+        const targetPlan = plans.find((p) => p.id === dto.plan_id);
+        if (!targetPlan) {
+          throw new Error("指定的拨付计划节点不存在");
+        }
+        const nodeRemaining = targetPlan.planned_amount - targetPlan.actual_amount;
+        if (dto.amount > nodeRemaining + SETTLE_PRECISION) {
+          warnings.push(
+            `本次拨付超出节点【${targetPlan.node_name}】计划金额，节点剩余计划：${nodeRemaining.toFixed(4)} 万元`,
+          );
+        }
+        planDao.addActualAmount(dto.plan_id, dto.amount);
+        const updatedPlan = planDao.findPlanById(dto.plan_id);
+        if (updatedPlan) {
+          if (
+            Math.abs(updatedPlan.actual_amount - updatedPlan.planned_amount) <=
+            SETTLE_PRECISION
+          ) {
+            planDao.updatePlanStatus(dto.plan_id, PlanNodeStatus.COMPLETED);
+          } else if (updatedPlan.actual_amount > 0) {
+            planDao.updatePlanStatus(dto.plan_id, PlanNodeStatus.IN_PROGRESS);
+          }
+        }
+      } else {
+        const pendingPlans = plans.filter(
+          (p) => p.status !== PlanNodeStatus.COMPLETED,
+        );
+        if (pendingPlans.length > 0) {
+          warnings.push(
+            `警告：未指定拨付计划节点，本次拨付不与计划进度挂钩。存在 ${pendingPlans.length} 个待完成节点。`,
+          );
+        }
+      }
+    }
+
     const newRemaining = remaining - dto.amount;
     disburseDao.createDisbursement({
       application_id: id,
@@ -259,13 +452,86 @@ export function disburse(id: number, dto: DisburseDTO) {
       operator: dto.operator,
     });
     appDao.addDisbursed(id, dto.amount);
-    const newStatus =
-      Math.abs(newRemaining) <= SETTLE_PRECISION
-        ? ApplicationStatus.SETTLED
-        : ApplicationStatus.DISBURSING;
-    appDao.updateApplication(id, { status: newStatus });
+
+    if (Math.abs(newRemaining) <= SETTLE_PRECISION) {
+      appDao.updateApplication(id, { status: ApplicationStatus.SETTLED });
+    } else {
+      appDao.updateApplication(id, { status: ApplicationStatus.DISBURSING });
+    }
+
     const updated = appDao.findApplicationById(id);
     if (!updated) throw new Error("拨付失败");
+    const enriched = enrichApplication(updated);
+    return {
+      ...enriched,
+      warnings: warnings.length > 0 ? warnings : undefined,
+    };
+  });
+}
+
+export interface TerminateDTO {
+  operator: string;
+  reason?: string;
+}
+
+export function terminateApplication(id: number, dto: TerminateDTO) {
+  return withTransaction(() => {
+    const existing = appDao.findApplicationById(id);
+    if (!existing) throw new Error("申报不存在");
+    if (
+      existing.status !== ApplicationStatus.APPROVED &&
+      existing.status !== ApplicationStatus.DISBURSING
+    ) {
+      throw new Error("仅已批复或拨付中状态可终止");
+    }
+    if (!existing.approved_amount) throw new Error("尚未批复");
+
+    const surplus = existing.approved_amount - existing.disbursed_amount;
+    if (surplus > SETTLE_PRECISION) {
+      poolDao.decreaseAllocated(currentFiscalYear(), surplus);
+      recoveryDao.createRecovery({
+        application_id: id,
+        recovered_amount: surplus,
+        reason: dto.reason || "项目终止",
+        operator: dto.operator,
+      });
+    }
+
+    appDao.updateApplication(id, { status: ApplicationStatus.TERMINATED });
+
+    const updated = appDao.findApplicationById(id);
+    if (!updated) throw new Error("终止失败");
+    return enrichApplication(updated);
+  });
+}
+
+export function settleApplication(id: number, dto: { operator: string }) {
+  return withTransaction(() => {
+    const existing = appDao.findApplicationById(id);
+    if (!existing) throw new Error("申报不存在");
+    if (
+      existing.status !== ApplicationStatus.APPROVED &&
+      existing.status !== ApplicationStatus.DISBURSING
+    ) {
+      throw new Error("仅已批复或拨付中状态可结清");
+    }
+    if (!existing.approved_amount) throw new Error("尚未批复");
+
+    const surplus = existing.approved_amount - existing.disbursed_amount;
+    if (surplus > SETTLE_PRECISION) {
+      poolDao.decreaseAllocated(currentFiscalYear(), surplus);
+      recoveryDao.createRecovery({
+        application_id: id,
+        recovered_amount: surplus,
+        reason: "项目结清",
+        operator: dto.operator,
+      });
+    }
+
+    appDao.updateApplication(id, { status: ApplicationStatus.SETTLED });
+
+    const updated = appDao.findApplicationById(id);
+    if (!updated) throw new Error("结清失败");
     return enrichApplication(updated);
   });
 }
@@ -282,10 +548,12 @@ export function getPoolInfo() {
   const year = currentFiscalYear();
   const pool = poolDao.findPoolByYear(year);
   const available = poolDao.getAvailableQuota(year);
+  const total_recovered = recoveryDao.getTotalRecovered();
   return {
     fiscal_year: year,
     total_quota: pool?.total_quota ?? 0,
     allocated_amount: pool?.allocated_amount ?? 0,
     available_quota: available,
+    total_recovered,
   };
 }
