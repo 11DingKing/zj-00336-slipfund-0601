@@ -6,7 +6,12 @@ import * as disburseDao from "../dao/disbursementRecord.dao";
 import * as planDao from "../dao/disbursementPlan.dao";
 import * as recoveryDao from "../dao/surplusRecovery.dao";
 import { withTransaction } from "../db/database";
-import { FundApplication, ApplicationStatus, ReviewLevel, PlanNodeStatus } from "../types";
+import {
+  FundApplication,
+  ApplicationStatus,
+  ReviewLevel,
+  PlanNodeStatus,
+} from "../types";
 
 const SETTLE_PRECISION = 0.0001;
 
@@ -165,15 +170,36 @@ export function reviewApplication(id: number, dto: ReviewDTO): FundApplication {
         reduced_amount: null,
         opinion: dto.opinion || "",
       });
+
+      if (existing.disbursed_amount > SETTLE_PRECISION) {
+        poolDao.increaseAllocated(
+          currentFiscalYear(),
+          existing.disbursed_amount,
+        );
+        recoveryDao.createRecovery({
+          application_id: id,
+          recovered_amount: existing.disbursed_amount,
+          reason: "申报驳回，资金退回",
+          operator: dto.reviewer,
+        });
+      }
+
       appDao.updateApplication(id, {
         status: ApplicationStatus.DRAFT,
         review_level: 0,
+        approved_amount: null,
+        disbursed_amount: 0,
       });
     } else if (dto.action === "REDUCE") {
       if (!dto.reviewed_amount || dto.reviewed_amount <= 0)
         throw new Error("核减需填写审核后金额");
       if (dto.reviewed_amount > originalAmount + SETTLE_PRECISION)
         throw new Error("审核后金额不能超过原申报金额");
+      if (dto.reviewed_amount < existing.disbursed_amount - SETTLE_PRECISION) {
+        throw new Error(
+          `审核后金额（${dto.reviewed_amount.toFixed(4)} 万元）不能小于已拨付金额（${existing.disbursed_amount.toFixed(4)} 万元）`,
+        );
+      }
       reviewedAmount = dto.reviewed_amount;
       reducedAmount = originalAmount - reviewedAmount;
       if (reducedAmount > SETTLE_PRECISION) {
@@ -240,7 +266,10 @@ export interface PlanItemDTO {
   planned_date: string;
 }
 
-export function setDisbursementPlans(applicationId: number, plans: PlanItemDTO[]) {
+export function setDisbursementPlans(
+  applicationId: number,
+  plans: PlanItemDTO[],
+) {
   return withTransaction(() => {
     const existing = appDao.findApplicationById(applicationId);
     if (!existing) throw new Error("申报不存在");
@@ -307,7 +336,10 @@ export function addDisbursementPlan(applicationId: number, plan: PlanItemDTO) {
       throw new Error("计划时间不能为空");
     }
     const currentTotal = planDao.getTotalPlannedByApplication(applicationId);
-    if (currentTotal + plan.planned_amount > existing.approved_amount + SETTLE_PRECISION) {
+    if (
+      currentTotal + plan.planned_amount >
+      existing.approved_amount + SETTLE_PRECISION
+    ) {
       const remaining = existing.approved_amount - currentTotal;
       throw new Error(
         `超出批复金额，剩余可计划额度：${remaining.toFixed(4)} 万元`,
@@ -323,7 +355,10 @@ export function addDisbursementPlan(applicationId: number, plan: PlanItemDTO) {
   });
 }
 
-export function updateDisbursementPlan(planId: number, plan: Partial<PlanItemDTO>) {
+export function updateDisbursementPlan(
+  planId: number,
+  plan: Partial<PlanItemDTO>,
+) {
   return withTransaction(() => {
     const existing = planDao.findPlanById(planId);
     if (!existing) throw new Error("拨付计划不存在");
@@ -350,7 +385,10 @@ export function updateDisbursementPlan(planId: number, plan: Partial<PlanItemDTO
       .filter((p) => p.id !== planId);
     const otherTotal = otherPlans.reduce((s, p) => s + p.planned_amount, 0);
     const newPlannedAmount = plan.planned_amount ?? existing.planned_amount;
-    if (app.approved_amount && otherTotal + newPlannedAmount > app.approved_amount + SETTLE_PRECISION) {
+    if (
+      app.approved_amount &&
+      otherTotal + newPlannedAmount > app.approved_amount + SETTLE_PRECISION
+    ) {
       const remaining = app.approved_amount - otherTotal;
       throw new Error(
         `超出批复金额，剩余可计划额度：${remaining.toFixed(4)} 万元`,
@@ -412,7 +450,8 @@ export function disburse(id: number, dto: DisburseDTO) {
         if (!targetPlan) {
           throw new Error("指定的拨付计划节点不存在");
         }
-        const nodeRemaining = targetPlan.planned_amount - targetPlan.actual_amount;
+        const nodeRemaining =
+          targetPlan.planned_amount - targetPlan.actual_amount;
         if (dto.amount > nodeRemaining + SETTLE_PRECISION) {
           warnings.push(
             `本次拨付超出节点【${targetPlan.node_name}】计划金额，节点剩余计划：${nodeRemaining.toFixed(4)} 万元`,
